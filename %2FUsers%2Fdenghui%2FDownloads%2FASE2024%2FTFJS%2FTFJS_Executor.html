@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@2.0.0/dist/tf.min.js"></script>
+    <script src="https://unpkg.com/axios/dist/axios.min.js"></script>
+    <script src="https://cdn.bootcss.com/FileSaver.js/2014-11-29/FileSaver.js"></script>
+
+    <script>
+        // 配置和全局变量
+        const config = {
+            headers: {
+                "Access-Control-Allow-Origin": "*"
+            }
+        };
+
+        const get_url = "http://127.0.0.1:5000/getInput";
+        const push_url = "http://127.0.0.1:5000/sendOutput";
+        const save_size = 2000000; // 每次处理的数据大小
+
+        // 获取输入数据
+        async function GetInput(url, config){
+            console.log("请求URL:", url);
+            console.log("配置:", config);
+            return axios.get(url, config);
+        }
+
+        // 发送输出数据
+        async function SendOutput(url, data, config){
+            return axios.post(url, data, config);
+        }
+
+        // 复制输入数据
+        function input_copy(Shape, Input, source){
+            for (let index = 0; index < source['Shape'].length; index++){
+                let num = JSON.parse(JSON.stringify(source['Shape'][index]));
+                Shape.push(num);
+            }
+            for (let index = 0; index < source['Input'].length; index++){
+                let num = JSON.parse(JSON.stringify(source['Input'][index]));
+                Input.push(num);
+            }
+            return source['Model_Url'];
+        }
+
+        // 转换和保存输出为JSON文件
+        async function json_transfer(output_content){
+            const count = Math.ceil(output_content.length / save_size);
+
+            const post_body = {
+                ret_type: 'tensor',
+                files_total: count
+            };
+
+            try {
+                await SendOutput(push_url, post_body, config);
+
+                for (let i = 0; i < count; i++){
+                    const start = i * save_size;
+                    const end = Math.min((i + 1) * save_size, output_content.length);
+                    const this_content = output_content.slice(start, end);
+                    
+                    const data = { content: Array.from(this_content) };
+                    const js_content = JSON.stringify(data);
+                    const blob = new Blob([js_content], {type: "application/json"});
+                    const json_name = `output_save${i + 1}.json`;
+                    saveAs(blob, json_name);
+                }
+            } catch (err) {
+                console.error("传输过程中发生错误:", err);
+                sendError(err);
+            }
+        }
+
+        // 发送错误信息
+        async function sendError(err){
+            try {
+                const post_body = {
+                    ret_type: 'error',
+                    err_msg: err.stack || err.message || String(err)
+                };
+                await SendOutput(push_url, post_body, config);
+            } catch (sendErr) {
+                console.error("无法发送错误信息:", sendErr);
+            }
+        }
+
+        // 执行模型
+        async function execute_model(model_url, input_tensor){
+            try {
+                console.log("加载模型:", model_url);
+                const model = await tf.loadGraphModel(model_url);
+                console.log("模型加载完成，执行预测");
+                const output_tensor = model.predict(input_tensor);
+                
+                // 将张量转为数组
+                const output_content = output_tensor.dataSync();
+                const output_shape = output_tensor.shape;
+                console.log("预测完成，输出形状:", output_shape);
+                
+                // 释放张量内存
+                tf.dispose([output_tensor]);
+                
+                // 保存为JSON文件
+                await json_transfer(output_content);
+                return true;
+            } catch (err) {
+                console.error("模型执行错误:", err);
+                await sendError(err);
+                return false;
+            }
+        }
+
+        // 主执行逻辑
+        async function main() {
+            try {
+                console.log("开始获取输入数据");
+                const result = await GetInput(get_url, config);
+                console.log("输入数据获取成功");
+                
+                const Shape = [];
+                const Input = [];
+                const Model_Url = input_copy(Shape, Input, result.data);
+                
+                console.log("创建输入张量，形状:", Shape);
+                const xs = tf.tensor4d(Input, Shape);
+                
+                console.log("执行模型");
+                await execute_model(Model_Url, xs);
+                
+                // 释放输入张量内存
+                tf.dispose(xs);
+                console.log("执行完成");
+            } catch (err) {
+                console.error("主程序错误:", err);
+                await sendError(err);
+            }
+        }
+
+        // 启动程序
+        window.onload = main;
+    </script>
+</head>
+<body>
+    <h1>TFJS 执行器</h1>
+    <p>模型执行过程中，请查看控制台获取详细信息</p>
+</body>
+</html>
